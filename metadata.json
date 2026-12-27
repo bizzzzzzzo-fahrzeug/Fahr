@@ -1,0 +1,6 @@
+{
+  "name": "Fahr",
+  "description": "German ride-hailing app for booking rides in Berlin, tracking trips and VAT receipts, and driving online.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

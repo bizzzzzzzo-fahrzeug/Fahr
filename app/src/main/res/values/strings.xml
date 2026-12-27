@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Fahr</string>
+    <string name="cd_fahr_logo">Fahr</string>
+    <string name="cd_number_plate">Number plate %1$s</string>
+</resources>

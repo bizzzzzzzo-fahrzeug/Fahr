@@ -1,0 +1,370 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all access by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidFleetKind(kind) {
+      return kind in ['taxi', 'fahr', 'green', 'xl'];
+    }
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+    function isApprovedDriver() {
+      let profilePath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return exists(profilePath) && get(profilePath).data.driverApproved == true;
+    }
+    function isAdmin() {
+      let adminPath = /databases/$(database)/documents/admins/$(request.auth.uid);
+      return isSignedIn() && exists(adminPath) && get(adminPath).data.active == true;
+    }
+    function isValidFeatureFlags(data) {
+      return data.taxiEnabled is bool &&
+             data.mietwagenEnabled is bool &&
+             data.greenEnabled is bool &&
+             data.xlEnabled is bool &&
+             (data.taxiEnabled || data.mietwagenEnabled || data.greenEnabled || data.xlEnabled) &&
+             data.rueckkehrpflichtEnabled is bool &&
+             data.mindestentgeltEnabled is bool &&
+             data.mindestentgeltCents is int && data.mindestentgeltCents >= 0 &&
+             data.airportFlatRatesEnabled is bool &&
+             data.cityId is string && data.cityId.size() >= 1 && data.cityId.size() <= 64 &&
+             data.keys().hasAll([
+               'taxiEnabled', 'mietwagenEnabled', 'greenEnabled', 'xlEnabled',
+               'rueckkehrpflichtEnabled', 'mindestentgeltEnabled', 'mindestentgeltCents',
+               'airportFlatRatesEnabled', 'cityId'
+             ]) &&
+             data.keys().hasOnly([
+               'taxiEnabled', 'mietwagenEnabled', 'greenEnabled', 'xlEnabled',
+               'rueckkehrpflichtEnabled', 'mindestentgeltEnabled', 'mindestentgeltCents',
+               'airportFlatRatesEnabled', 'cityId'
+             ]);
+    }
+
+    function isValidUserProfile(data) {
+      return data.fullName is string && data.fullName.size() <= 80 &&
+             data.email is string && data.email.size() <= 120 &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+             data.car is string && data.car.size() <= 80 &&
+             data.plate is string && data.plate.size() <= 24 &&
+             isValidFleetKind(data.vehicleKind) &&
+             data.driverApproved is bool &&
+             data.driverApprovalStatus in ['none', 'pending', 'approved', 'rejected'] &&
+             (!('approvalNote' in data) || (data.approvalNote is string && data.approvalNote.size() <= 300)) &&
+             (!('approvalReviewedAt' in data) || isValidTimestamp(data.approvalReviewedAt)) &&
+             (!('pScheinNumber' in data) || (data.pScheinNumber is string && data.pScheinNumber.size() <= 64)) &&
+             (!('pScheinExpiry' in data) || (data.pScheinExpiry is string && data.pScheinExpiry.size() <= 32)) &&
+             (!('concessionNumber' in data) || (data.concessionNumber is string && data.concessionNumber.size() <= 64)) &&
+             (!('ordnungsnummer' in data) || (data.ordnungsnummer is string && data.ordnungsnummer.size() <= 32)) &&
+             data.online is bool &&
+             data.returningToBase is bool &&
+             (!('homeBase' in data) || (data.homeBase is string && data.homeBase.size() <= 140)) &&
+             (!('homeBaseLat' in data) || data.homeBaseLat is number) &&
+             (!('homeBaseLng' in data) || data.homeBaseLng is number) &&
+             (!('driverLat' in data) || data.driverLat is number) &&
+             (!('driverLng' in data) || data.driverLng is number) &&
+             (!('driverSeenAt' in data) || isValidTimestamp(data.driverSeenAt)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt) &&
+             data.keys().hasAll([
+               'fullName', 'email', 'car', 'plate', 'vehicleKind',
+               'driverApproved', 'driverApprovalStatus',
+               'online', 'returningToBase', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'fullName', 'email', 'phone', 'car', 'plate', 'vehicleKind',
+               'homeBase', 'homeBaseLat', 'homeBaseLng',
+               'driverApproved', 'driverApprovalStatus', 'approvalNote', 'approvalReviewedAt',
+               'pScheinNumber', 'pScheinExpiry', 'concessionNumber', 'ordnungsnummer',
+               'online', 'returningToBase',
+               'driverLat', 'driverLng', 'driverSeenAt',
+               'createdAt', 'updatedAt'
+             ]);
+    }
+
+    function isValidRideCore(data) {
+      return data.riderId is string && data.riderId.size() <= 128 &&
+             data.riderName is string && data.riderName.size() >= 1 && data.riderName.size() <= 80 &&
+             data.status in ['requested', 'accepted', 'onboard', 'completed', 'cancelled'] &&
+             isValidFleetKind(data.kind) &&
+             data.tariffMode in ['metered', 'fixed', 'airport_flat'] &&
+             data.nightTariff is bool &&
+             data.pickupName is string && data.pickupName.size() >= 1 && data.pickupName.size() <= 120 &&
+             data.pickupLat is number && data.pickupLat >= -90 && data.pickupLat <= 90 &&
+             data.pickupLng is number && data.pickupLng >= -180 && data.pickupLng <= 180 &&
+             data.destId is string && data.destId.size() >= 1 && data.destId.size() <= 128 &&
+             data.destName is string && data.destName.size() >= 1 && data.destName.size() <= 120 &&
+             data.destArea is string && data.destArea.size() <= 140 &&
+             data.destLat is number && data.destLat >= -90 && data.destLat <= 90 &&
+             data.destLng is number && data.destLng >= -180 && data.destLng <= 180 &&
+             data.km is number && data.km >= 0 && data.km <= 500 &&
+             data.minutes is int && data.minutes >= 0 && data.minutes <= 600 &&
+             data.cents is int && data.cents >= 100 && data.cents <= 200000 &&
+             (data.vatRate == 0.07 || data.vatRate == 0.19) &&
+             data.declinedBy is list && data.declinedBy.size() <= 50 &&
+             data.rating is int && data.rating >= 0 && data.rating <= 5 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt) &&
+             data.keys().hasAll([
+               'riderId', 'riderName', 'status', 'kind', 'tariffMode', 'nightTariff',
+               'pickupName', 'pickupLat', 'pickupLng',
+               'destId', 'destName', 'destArea', 'destLat', 'destLng',
+               'km', 'minutes', 'cents', 'vatRate', 'declinedBy', 'rating',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'riderId', 'riderName',
+               'driverId', 'driverName', 'driverCar', 'driverPlate', 'driverRating',
+               'driverLat', 'driverLng',
+               'status', 'kind', 'tariffMode', 'nightTariff',
+               'pickupName', 'pickupLat', 'pickupLng',
+               'destId', 'destName', 'destArea', 'destLat', 'destLng',
+               'km', 'minutes', 'cents', 'vatRate', 'declinedBy', 'rating',
+               'createdAt', 'acceptedAt', 'pickedUpAt', 'completedAt', 'cancelledAt', 'updatedAt'
+             ]);
+    }
+
+    function isValidRideUpdateFields(data) {
+      return (!('driverId' in data) || (data.driverId is string && data.driverId.size() <= 128)) &&
+             (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 80)) &&
+             (!('driverCar' in data) || (data.driverCar is string && data.driverCar.size() <= 80)) &&
+             (!('driverPlate' in data) || (data.driverPlate is string && data.driverPlate.size() <= 24)) &&
+             (!('driverRating' in data) || (data.driverRating is string && data.driverRating.size() <= 16)) &&
+             (!('driverLat' in data) || data.driverLat is number) &&
+             (!('driverLng' in data) || data.driverLng is number) &&
+             (!('acceptedAt' in data) || isValidTimestamp(data.acceptedAt)) &&
+             (!('pickedUpAt' in data) || isValidTimestamp(data.pickedUpAt)) &&
+             (!('completedAt' in data) || isValidTimestamp(data.completedAt)) &&
+             (!('cancelledAt' in data) || isValidTimestamp(data.cancelledAt)) &&
+             (data.declinedBy.size() == 0 || data.declinedBy[0] is string) &&
+             data.rating is int && data.rating >= 0 && data.rating <= 5 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // Compact validator for update rules — stays well under Firestore's 1000-expression limit.
+    function isValidRide(data) {
+      return data.status in ['requested', 'accepted', 'onboard', 'completed', 'cancelled'] &&
+             data.declinedBy is list && data.declinedBy.size() <= 50 &&
+             isValidRideUpdateFields(data);
+    }
+
+    // Admin allowlist (managed solely in Firebase Console; users can only check their own entry)
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
+    // Append-only admin action audit trail (PBefG / GDPR traceability)
+    match /admin_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidId(logId) &&
+                       incoming().adminUid == request.auth.uid &&
+                       incoming().adminEmail is string && incoming().adminEmail.size() <= 120 &&
+                       incoming().action in ['approve_driver', 'reject_driver', 'revoke_driver', 'update_feature_flags'] &&
+                       incoming().targetPath is string && incoming().targetPath.size() >= 1 && incoming().targetPath.size() <= 200 &&
+                       incoming().summary is string && incoming().summary.size() >= 1 && incoming().summary.size() <= 300 &&
+                       (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 300)) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       incoming().keys().hasAll(['adminUid', 'adminEmail', 'action', 'targetPath', 'summary', 'createdAt']) &&
+                       incoming().keys().hasOnly(['adminUid', 'adminEmail', 'action', 'targetPath', 'summary', 'note', 'createdAt']);
+      allow update, delete: if false;
+    }
+
+    // Server-driven PBefG fleet & tariff feature flags (admins edit via Fahr Admin or Console)
+    match /config/app_features {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidFeatureFlags(incoming());
+      allow delete: if false;
+    }
+
+    // Private user & driver profiles (strict owner isolation; admin-only driver approval)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      // Online self-signup creates Rider accounts only.
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().driverApproved == false &&
+                       incoming().driverApprovalStatus == 'none' &&
+                       incoming().online == false &&
+                       !('approvalNote' in incoming()) &&
+                       !('approvalReviewedAt' in incoming());
+
+      // Clients cannot self-approve, edit admin notes, or go online without approval.
+      // Admins may only update driver approval fields and force offline on rejection/revocation.
+      allow update: if (isSignedIn() &&
+                        isValidId(userId) &&
+                        request.auth.uid == userId &&
+                        isValidUserProfile(incoming()) &&
+                        incoming().diff(existing()).affectedKeys().hasOnly([
+                          'fullName', 'phone', 'car', 'plate', 'vehicleKind',
+                          'homeBase', 'homeBaseLat', 'homeBaseLng',
+                          'driverApprovalStatus',
+                          'pScheinNumber', 'pScheinExpiry', 'concessionNumber', 'ordnungsnummer',
+                          'online', 'returningToBase',
+                          'driverLat', 'driverLng', 'driverSeenAt',
+                          'updatedAt'
+                        ]) &&
+                        (!('driverApprovalStatus' in incoming().diff(existing()).affectedKeys()) ||
+                         incoming().driverApprovalStatus == 'pending') &&
+                        (!('online' in incoming().diff(existing()).affectedKeys()) ||
+                         incoming().online == false ||
+                         existing().driverApproved == true)) ||
+                       (isAdmin() &&
+                        isValidId(userId) &&
+                        incoming().diff(existing()).affectedKeys().hasOnly([
+                          'driverApproved', 'driverApprovalStatus', 'approvalNote',
+                          'approvalReviewedAt', 'online', 'updatedAt'
+                        ]) &&
+                        incoming().driverApproved is bool &&
+                        incoming().driverApprovalStatus in ['none', 'pending', 'approved', 'rejected'] &&
+                        (!('approvalNote' in incoming()) || (incoming().approvalNote is string && incoming().approvalNote.size() <= 300)) &&
+                        (!('approvalReviewedAt' in incoming()) || isValidTimestamp(incoming().approvalReviewedAt)) &&
+                        incoming().online is bool &&
+                        (incoming().driverApproved == true || incoming().online == false) &&
+                        isValidTimestamp(incoming().updatedAt));
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // Live dispatch & completed trips
+    match /rides/{rideId} {
+      allow get: if isSignedIn() &&
+                    isValidId(rideId) &&
+                    (existing().riderId == request.auth.uid ||
+                     ('driverId' in existing() && existing().driverId == request.auth.uid) ||
+                     (existing().status == 'requested' && isApprovedDriver()) ||
+                     isAdmin());
+
+      // Rules are not filters: client queries MUST filter by riderId, driverId, or status == 'requested'.
+      // Only admin-approved drivers may query open ride requests; admins may list all rides.
+      allow list: if isSignedIn() &&
+                     (resource.data.riderId == request.auth.uid ||
+                      ('driverId' in resource.data && resource.data.driverId == request.auth.uid) ||
+                      (resource.data.status == 'requested' && isApprovedDriver()) ||
+                      isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(rideId) &&
+                       isValidRideCore(incoming()) &&
+                       incoming().riderId == request.auth.uid &&
+                       incoming().status == 'requested' &&
+                       !('driverId' in incoming()) &&
+                       incoming().declinedBy.size() == 0 &&
+                       incoming().rating == 0;
+
+      allow update: if isSignedIn() &&
+                       isValidId(rideId) &&
+                       isValidRide(incoming()) && (
+                         // Action 1: Admin-approved driver accepts an open request
+                         (existing().status == 'requested' &&
+                          incoming().status == 'accepted' &&
+                          existing().riderId != request.auth.uid &&
+                          isApprovedDriver() &&
+                          !('driverId' in existing()) &&
+                          incoming().driverId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'driverId', 'driverName', 'driverCar',
+                            'driverPlate', 'driverRating', 'driverLat', 'driverLng',
+                            'acceptedAt', 'updatedAt'
+                          ])) ||
+
+                         // Action 2: Admin-approved driver declines an open request (append-only declinedBy)
+                         (existing().status == 'requested' &&
+                          incoming().status == 'requested' &&
+                          existing().riderId != request.auth.uid &&
+                          isApprovedDriver() &&
+                          incoming().declinedBy.hasAll(existing().declinedBy) &&
+                          incoming().declinedBy.size() <= existing().declinedBy.size() + 1 &&
+                          request.auth.uid in incoming().declinedBy &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['declinedBy', 'updatedAt'])) ||
+
+                         // Action 3: Assigned driver updates live coordinates during active ride
+                         ((existing().status == 'accepted' || existing().status == 'onboard') &&
+                          incoming().status == existing().status &&
+                          'driverId' in existing() &&
+                          existing().driverId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['driverLat', 'driverLng', 'updatedAt'])) ||
+
+                         // Action 4: Assigned driver marks passenger onboard
+                         (existing().status == 'accepted' &&
+                          incoming().status == 'onboard' &&
+                          'driverId' in existing() &&
+                          existing().driverId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pickedUpAt', 'updatedAt'])) ||
+
+                         // Action 5: Assigned driver completes the trip
+                         (existing().status == 'onboard' &&
+                          incoming().status == 'completed' &&
+                          'driverId' in existing() &&
+                          existing().driverId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completedAt', 'updatedAt'])) ||
+
+                         // Action 6: Rider cancels before boarding
+                         ((existing().status == 'requested' || existing().status == 'accepted') &&
+                          incoming().status == 'cancelled' &&
+                          existing().riderId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelledAt', 'updatedAt'])) ||
+
+                         // Action 7: Rider submits 1-5 star rating once after completion
+                         (existing().status == 'completed' &&
+                          incoming().status == 'completed' &&
+                          existing().riderId == request.auth.uid &&
+                          existing().rating == 0 &&
+                          incoming().rating >= 1 && incoming().rating <= 5 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'updatedAt']))
+                       );
+
+      // Rides are immutable trip/receipt audit records.
+      allow delete: if false;
+
+      // Real-time rider-driver chat strictly scoped to ride participants.
+      match /messages/{messageId} {
+        function parentRide() {
+          return get(/databases/$(database)/documents/rides/$(rideId)).data;
+        }
+        function isParticipant(ride) {
+          return ride.riderId == request.auth.uid ||
+                 ('driverId' in ride && ride.driverId == request.auth.uid);
+        }
+
+        allow read: if isSignedIn() && isValidId(rideId) && (isParticipant(parentRide()) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(rideId) &&
+                         isValidId(messageId) &&
+                         incoming().senderId == request.auth.uid &&
+                         incoming().senderName is string &&
+                         incoming().senderName.size() >= 1 &&
+                         incoming().senderName.size() <= 80 &&
+                         incoming().text is string &&
+                         incoming().text.size() >= 1 &&
+                         incoming().text.size() <= 500 &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         incoming().keys().hasAll(['senderId', 'senderRole', 'senderName', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['senderId', 'senderRole', 'senderName', 'text', 'createdAt']) &&
+                         ((incoming().senderRole == 'rider' && parentRide().riderId == request.auth.uid) ||
+                          (incoming().senderRole == 'driver' &&
+                           'driverId' in parentRide() &&
+                           parentRide().driverId == request.auth.uid));
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

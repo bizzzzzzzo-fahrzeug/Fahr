@@ -1,0 +1,170 @@
+{
+  "entities": {
+    "FeatureFlags": {
+      "title": "FeatureFlags",
+      "description": "Server-driven on/off feature flags controlling active German PBefG fleet tiers and compliance rules. Read-only to signed-in clients; edited by operators in the Firebase Console.",
+      "type": "object",
+      "properties": {
+        "taxiEnabled": { "type": "boolean", "description": "Licensed metered Taxi fleet enabled at launch." },
+        "mietwagenEnabled": { "type": "boolean", "description": "Standard Mietwagen (UberX-style) fixed-fare fleet enabled." },
+        "greenEnabled": { "type": "boolean", "description": "Electric Mietwagen (Fahr Green) fleet enabled." },
+        "xlEnabled": { "type": "boolean", "description": "6-seat Van Mietwagen (Fahr XL) fleet enabled." },
+        "rueckkehrpflichtEnabled": { "type": "boolean", "description": "Enforce PBefG return-to-base prompt for Mietwagen drivers after drop-off." },
+        "mindestentgeltEnabled": { "type": "boolean", "description": "Enforce optional section 51a PBefG minimum fare floor for Mietwagen." },
+        "mindestentgeltCents": { "type": "integer", "description": "Optional minimum Mietwagen fare in cents when mindestentgeltEnabled is true." },
+        "airportFlatRatesEnabled": { "type": "boolean", "description": "Offer pre-arranged flat rates to DUS, NRN, CGN, and EIN airports." },
+        "cityId": { "type": "string", "description": "Active launch city identifier, e.g. moenchengladbach." }
+      },
+      "required": [
+        "taxiEnabled",
+        "mietwagenEnabled",
+        "greenEnabled",
+        "xlEnabled",
+        "rueckkehrpflichtEnabled",
+        "mindestentgeltEnabled",
+        "mindestentgeltCents",
+        "airportFlatRatesEnabled",
+        "cityId"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user and driver profile keyed by Firebase Auth UID. Online signup creates Rider accounts only; driverApproved is strictly admin-managed in Firebase Console after legal document verification.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "description": "Display name of the rider or driver." },
+        "email": { "type": "string", "description": "Google account email address (PII)." },
+        "phone": { "type": "string", "description": "Optional user contact number for support/account management." },
+        "car": { "type": "string", "description": "Driver vehicle make and model." },
+        "plate": { "type": "string", "description": "German Euro license plate, e.g. MG TX 1184." },
+        "vehicleKind": { "type": "string", "enum": ["taxi", "fahr", "green", "xl"], "description": "Driver fleet tier." },
+        "homeBase": { "type": "string", "description": "Mietwagen Betriebssitz registered base address." },
+        "homeBaseLat": { "type": "number", "description": "Latitude of registered Betriebssitz." },
+        "homeBaseLng": { "type": "number", "description": "Longitude of registered Betriebssitz." },
+        "driverApproved": { "type": "boolean", "description": "Admin-only flag granting access to live driver dispatch and open requests." },
+        "driverApprovalStatus": { "type": "string", "enum": ["none", "pending", "approved", "rejected"], "description": "Driver onboarding review state. Clients may only initialize 'none' and transition to 'pending'." },
+        "approvalNote": { "type": "string", "description": "Admin-only review feedback (e.g. missing document reason)." },
+        "approvalReviewedAt": { "type": "string", "format": "date-time", "description": "Admin-only timestamp of latest verification review." },
+        "pScheinNumber": { "type": "string", "description": "Personenbeförderungsschein (P-Schein) reference number submitted for review." },
+        "pScheinExpiry": { "type": "string", "description": "P-Schein expiry date string (e.g. 2029-06)." },
+        "concessionNumber": { "type": "string", "description": "Taxikonzession or Mietwagen-Genehmigung reference number." },
+        "ordnungsnummer": { "type": "string", "description": "Official Ordnungsnummer assigned to the licensed cab." },
+        "online": { "type": "boolean", "description": "Whether the approved driver is currently online for dispatch." },
+        "returningToBase": { "type": "boolean", "description": "True when a Mietwagen driver must return to Betriebssitz after drop-off." },
+        "driverLat": { "type": "number", "description": "Driver's last reported latitude." },
+        "driverLng": { "type": "number", "description": "Driver's last reported longitude." },
+        "driverSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last online check-in." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Profile creation server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Profile update server timestamp." }
+      },
+      "required": [
+        "fullName",
+        "email",
+        "car",
+        "plate",
+        "vehicleKind",
+        "driverApproved",
+        "driverApprovalStatus",
+        "online",
+        "returningToBase",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RideRecord": {
+      "title": "RideRecord",
+      "description": "Live dispatch and completed trip record shared between the rider, approved online drivers (when requested), and the assigned driver.",
+      "type": "object",
+      "properties": {
+        "riderId": { "type": "string", "description": "Firebase Auth UID of the rider." },
+        "riderName": { "type": "string", "description": "Rider display name." },
+        "driverId": { "type": "string", "description": "Firebase Auth UID of assigned driver (omitted until accepted)." },
+        "driverName": { "type": "string", "description": "Assigned driver display name." },
+        "driverCar": { "type": "string", "description": "Assigned driver vehicle model." },
+        "driverPlate": { "type": "string", "description": "Assigned driver Euro license plate." },
+        "driverRating": { "type": "string", "description": "Driver rating label." },
+        "driverLat": { "type": "number", "description": "Live driver latitude." },
+        "driverLng": { "type": "number", "description": "Live driver longitude." },
+        "status": { "type": "string", "enum": ["requested", "accepted", "onboard", "completed", "cancelled"], "description": "Ride lifecycle status." },
+        "kind": { "type": "string", "enum": ["taxi", "fahr", "green", "xl"], "description": "Selected fleet tier." },
+        "tariffMode": { "type": "string", "enum": ["metered", "fixed", "airport_flat"], "description": "Pricing mode applied to the ride." },
+        "nightTariff": { "type": "boolean", "description": "True when taxi night tariff (22:00-06:00) was active." },
+        "pickupName": { "type": "string", "description": "Pickup location label." },
+        "pickupLat": { "type": "number", "description": "Pickup latitude." },
+        "pickupLng": { "type": "number", "description": "Pickup longitude." },
+        "destId": { "type": "string", "description": "Destination ID or Mapbox ID." },
+        "destName": { "type": "string", "description": "Destination label." },
+        "destArea": { "type": "string", "description": "Destination district or city." },
+        "destLat": { "type": "number", "description": "Destination latitude." },
+        "destLng": { "type": "number", "description": "Destination longitude." },
+        "km": { "type": "number", "description": "Route distance in kilometers." },
+        "minutes": { "type": "integer", "description": "Estimated driving duration in minutes." },
+        "cents": { "type": "integer", "description": "Gross price in euro cents." },
+        "vatRate": { "type": "number", "description": "German MwSt rate: 0.07 (<= 50 km) or 0.19 (> 50 km)." },
+        "declinedBy": { "type": "string", "description": "Bounded list of driver UIDs who declined this open request (max 50)." },
+        "rating": { "type": "integer", "description": "Rider star rating 0 (unrated) or 1-5 once completed." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Ride request server timestamp." },
+        "acceptedAt": { "type": "string", "format": "date-time", "description": "Driver accept server timestamp." },
+        "pickedUpAt": { "type": "string", "format": "date-time", "description": "Passenger onboard server timestamp." },
+        "completedAt": { "type": "string", "format": "date-time", "description": "Trip completion server timestamp." },
+        "cancelledAt": { "type": "string", "format": "date-time", "description": "Ride cancellation server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last modification server timestamp." }
+      },
+      "required": [
+        "riderId",
+        "riderName",
+        "status",
+        "kind",
+        "tariffMode",
+        "nightTariff",
+        "pickupName",
+        "pickupLat",
+        "pickupLng",
+        "destId",
+        "destName",
+        "destArea",
+        "destLat",
+        "destLng",
+        "km",
+        "minutes",
+        "cents",
+        "vatRate",
+        "declinedBy",
+        "rating",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RideMessage": {
+      "title": "RideMessage",
+      "description": "Immutable in-ride chat message scoped strictly to the ride's riderId and assigned driverId.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "description": "Firebase Auth UID of the message author." },
+        "senderRole": { "type": "string", "enum": ["rider", "driver"], "description": "Role matching the author's relationship to the ride." },
+        "senderName": { "type": "string", "description": "Display name shown in chat." },
+        "text": { "type": "string", "description": "Message body (1-500 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of message creation." }
+      },
+      "required": ["senderId", "senderRole", "senderName", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/config/app_features": {
+      "schema": { "$ref": "#/entities/FeatureFlags" },
+      "description": "Single global feature-flag configuration document read by signed-in clients."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private rider/driver profile documents scoped strictly to owner UID with admin-only driverApproved flag."
+    },
+    "/rides/{rideId}": {
+      "schema": { "$ref": "#/entities/RideRecord" },
+      "description": "Live ride requests, active dispatches, and completed trip receipts."
+    },
+    "/rides/{rideId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RideMessage" },
+      "description": "Participant-only real-time chat messages for a confirmed or completed ride."
+    }
+  }
+}
