@@ -140,4 +140,16 @@ object MapboxMath {
     fun secondsToMinutes(seconds: Double): Int {
         return (seconds / 60.0).roundToInt().coerceAtLeast(1)
     }
+
+    /** Forward compass bearing in degrees [0, 360) from [from] to [to] for marker heading. */
+    fun bearingDegrees(from: GeoPoint, to: GeoPoint): Float {
+        val lat1 = from.lat * PI / 180.0
+        val lat2 = to.lat * PI / 180.0
+        val dLng = (to.lng - from.lng) * PI / 180.0
+        val y = kotlin.math.sin(dLng) * cos(lat2)
+        val x = cos(lat1) * kotlin.math.sin(lat2) -
+            kotlin.math.sin(lat1) * cos(lat2) * cos(dLng)
+        val deg = kotlin.math.atan2(y, x) * 180.0 / PI
+        return ((deg + 360.0) % 360.0).toFloat()
+    }
 }

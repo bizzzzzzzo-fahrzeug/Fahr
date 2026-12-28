@@ -37,6 +37,8 @@ data class FahrExtras(
     val isDark: Boolean,
     val signFill: Color = SignFill,
     val signInk: Color = SignInk,
+    val approachRoute: Color = ApproachRouteLight,
+    val approachRouteCasing: Color = ApproachRouteCasing,
     val plateFace: Color = PlateFace,
     val plateInk: Color = PlateInk,
     val plateBand: Color = PlateBand,
@@ -123,6 +125,7 @@ fun FahrTheme(
     val extras = if (darkTheme) {
         FahrExtras(
             isDark = true,
+            approachRoute = ApproachRouteDark,
             cardContainer = DarkCard,
             secondaryContainer = DarkSecondary,
             mutedForeground = DarkMutedForeground,
@@ -132,6 +135,7 @@ fun FahrTheme(
     } else {
         FahrExtras(
             isDark = false,
+            approachRoute = ApproachRouteLight,
             cardContainer = LightCard,
             secondaryContainer = LightSecondary,
             mutedForeground = LightMutedForeground,

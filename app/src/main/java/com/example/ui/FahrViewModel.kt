@@ -88,12 +88,18 @@ class FahrViewModel(
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
     private var routeFetchJob: Job? = null
+    private var approachRouteFetchJob: Job? = null
     private var searchJob: Job? = null
     private var openRequestsJob: Job? = null
     private var chatJob: Job? = null
     private var cloudStreamJobs: List<Job> = emptyList()
     private var isCloudActive = false
     private var lastActiveRiderRideId: String? = null
+    private var lastApproachFetchRideId: String? = null
+    private var lastApproachFetchPoint: GeoPoint? = null
+    private var lastApproachFetchAtMs: Long = 0L
+    private var lastDriverPublishAtMs: Long = 0L
+    private var lastDriverPublishPoint: GeoPoint? = null
     private var cachedOpenRequests: List<RideRecord> = emptyList()
     private var cachedRiderRides: List<RideRecord> = emptyList()
     private var cachedDriverRides: List<RideRecord> = emptyList()
@@ -132,6 +138,8 @@ class FahrViewModel(
         cloudStreamJobs = emptyList()
         openRequestsJob?.cancel()
         openRequestsJob = null
+        approachRouteFetchJob?.cancel()
+        approachRouteFetchJob = null
         chatJob?.cancel()
         chatJob = null
         _state.update { it.copy(cloudError = null) }
@@ -226,9 +234,10 @@ class FahrViewModel(
                     }
 
                     val targetDest = active?.destId ?: _state.value.destId
-                    if (active != null && !targetDest.isNullOrBlank()) {
+                    if (active != null && !targetDest.isNullOrBlank() && _state.value.activeRoute?.destId != targetDest) {
                         refreshRouteFor(targetDest)
                     }
+                    refreshApproachRouteIfNeeded(active)
                 }
         }
 
@@ -316,6 +325,7 @@ class FahrViewModel(
         }
         val outOfRangeCount = (eligibleOpen.size - nearbyOpen.size).coerceAtLeast(0)
         val matchingOpen = (if (snapshot.showAllRegions) eligibleOpen else nearbyOpen)
+            .sortedBy { req -> straightKm(driverLat, driverLng, req.pickupLat, req.pickupLng) }
             .map { it.toDriverJob() }
 
         val chosenId = when {
@@ -502,6 +512,100 @@ class FahrViewModel(
                     val currentDest = s.ride?.destId ?: s.destId
                     if (currentDest == dest.id) s.copy(activeRoute = route) else s
                 }
+            }
+        }
+    }
+
+    private fun refreshApproachRouteIfNeeded(active: RideRecord?) {
+        if (active == null || active.statusEnum() != RideStatus.ACCEPTED ||
+            active.driverLat == null || active.driverLng == null
+        ) {
+            approachRouteFetchJob?.cancel()
+            approachRouteFetchJob = null
+            lastApproachFetchRideId = null
+            lastApproachFetchPoint = null
+            lastApproachFetchAtMs = 0L
+            if (_state.value.approachRoute != null) {
+                _state.update { it.copy(approachRoute = null) }
+            }
+            return
+        }
+
+        val approachId = "approach_${active.id}"
+        val driverPt = GeoPoint(active.driverLat, active.driverLng)
+        val pickupPt = GeoPoint(active.pickupLat, active.pickupLng)
+        val now = System.currentTimeMillis()
+        val sameRide = lastApproachFetchRideId == active.id
+        val movedKm = lastApproachFetchPoint?.let {
+            straightKm(it.lat, it.lng, driverPt.lat, driverPt.lng)
+        } ?: Double.MAX_VALUE
+        val elapsedMs = now - lastApproachFetchAtMs
+
+        if (!MapboxConfig.isConfigured) {
+            return
+        }
+        val shouldFetch = !sameRide ||
+            _state.value.approachRoute?.destId != approachId ||
+            (movedKm >= 0.12 && elapsedMs >= 7_000L) ||
+            (movedKm >= 0.03 && elapsedMs >= 20_000L)
+        if (!shouldFetch) return
+
+        lastApproachFetchRideId = active.id
+        lastApproachFetchPoint = driverPt
+        lastApproachFetchAtMs = now
+        approachRouteFetchJob?.cancel()
+        approachRouteFetchJob = viewModelScope.launch {
+            val route = mapboxClient.fetchDirections(
+                destId = approachId,
+                origin = driverPt,
+                destination = pickupPt,
+            )
+            if (route != null) {
+                _state.update { s ->
+                    if (s.ride?.id == active.id && s.ride.phase == RidePhase.ARRIVING) {
+                        s.copy(approachRoute = route)
+                    } else {
+                        s
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Streams live driver GPS coordinates to Firestore for both dispatch matching and
+     * real-time taxi-to-pickup tracking on the rider map. Throttled to protect quota.
+     */
+    fun publishDriverLocation(lat: Double, lng: Double) {
+        val s = _state.value
+        val profile = s.profile ?: return
+        if (!profile.driverApproved) return
+        val activeJob = s.activeDriverRide
+        if (!s.online && activeJob == null) return
+
+        val now = System.currentTimeMillis()
+        val movedKm = lastDriverPublishPoint?.let {
+            straightKm(it.lat, it.lng, lat, lng)
+        } ?: Double.MAX_VALUE
+        val elapsedMs = now - lastDriverPublishAtMs
+        val shouldSend = lastDriverPublishPoint == null ||
+            (movedKm >= 0.01 && elapsedMs >= 3_500L) ||
+            (movedKm >= 0.03 && elapsedMs >= 1_500L)
+        if (!shouldSend) return
+
+        lastDriverPublishAtMs = now
+        lastDriverPublishPoint = GeoPoint(lat, lng)
+        _state.update { current ->
+            current.copy(
+                profile = current.profile?.copy(driverLat = lat, driverLng = lng),
+            )
+        }
+        viewModelScope.launch {
+            if (activeJob != null) {
+                cloudRepo.updateDriverLocationOnRide(activeJob.id, lat, lng)
+            }
+            if (s.online) {
+                cloudRepo.updateDriverPresence(online = true, lat = lat, lng = lng)
             }
         }
     }
@@ -877,6 +981,7 @@ class FahrViewModel(
     override fun onCleared() {
         stopCloudStreams()
         routeFetchJob?.cancel()
+        approachRouteFetchJob?.cancel()
         searchJob?.cancel()
         super.onCleared()
     }

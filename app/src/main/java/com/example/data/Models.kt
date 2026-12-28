@@ -122,6 +122,7 @@ data class AppState(
     val savedPlaces: List<StoredPlace> = emptyList(),
     val pickupOverride: StoredPlace? = null,
     val activeRoute: MapboxRoute? = null,
+    val approachRoute: MapboxRoute? = null,
     val cloudError: String? = null,
     val isLoadingCloud: Boolean = true,
 )

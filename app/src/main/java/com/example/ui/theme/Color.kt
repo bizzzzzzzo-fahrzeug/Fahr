@@ -30,6 +30,11 @@ val DarkBorder = Color(0xFF37332B)
 val SignFill = Color(0xFFFFD21F)
 val SignInk = Color(0xFF16130D)
 
+// Live driver-to-rider approach route colors (contrasts cleanly with yellow booking route).
+val ApproachRouteLight = Color(0xFF16A34A)
+val ApproachRouteDark = Color(0xFF22C55E)
+val ApproachRouteCasing = Color(0xFF052E16)
+
 val PlateFace = Color(0xFFF6F5EF)
 val PlateInk = Color(0xFF16130D)
 val PlateBand = Color(0xFF0A3A9C)

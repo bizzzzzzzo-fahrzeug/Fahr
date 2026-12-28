@@ -147,6 +147,11 @@ data class FahrStrings(
     val destSearching: String,
     val destMapboxHint: String,
     val vatHint: (Double) -> String,
+    val trackingLiveEta: (Int, String) -> String,
+    val trackingArrivingNow: String,
+    val trackingWaitingGps: String,
+    val trackingEtaDetail: (Int, String, String) -> String,
+    val trackingRecenterCarA11y: String,
 ) {
     fun formatDate(day: Int, monthIndex: Int): String = datePattern(day, monthShort[monthIndex.coerceIn(0, 11)])
 }
@@ -304,6 +309,11 @@ private val EnStrings = FahrStrings(
     destSearching = "Searching Germany & Netherlands…",
     destMapboxHint = "Powered by Mapbox Geocoding (DE & NL).",
     vatHint = { rate -> "Incl. ${formatVatPercent(rate)} VAT (MwSt.)" },
+    trackingLiveEta = { min, km -> "$min min · $km" },
+    trackingArrivingNow = "Arriving now",
+    trackingWaitingGps = "Connecting to taxi GPS…",
+    trackingEtaDetail = { min, km, place -> "About $min min away ($km) · Meet at $place" },
+    trackingRecenterCarA11y = "Center map on taxi and pickup",
 )
 
 private val DeStrings = FahrStrings(
@@ -459,6 +469,11 @@ private val DeStrings = FahrStrings(
     destSearching = "Suche in Deutschland & Niederlanden…",
     destMapboxHint = "Mapbox Geocoding für DE & NL (inkl. Eindhoven).",
     vatHint = { rate -> "Inkl. ${formatVatPercent(rate)} MwSt." },
+    trackingLiveEta = { min, km -> "$min Min. · $km" },
+    trackingArrivingNow = "Gleich da",
+    trackingWaitingGps = "Warte auf Taxi-GPS…",
+    trackingEtaDetail = { min, km, place -> "Ca. $min Min. entfernt ($km) · Treffpunkt: $place" },
+    trackingRecenterCarA11y = "Karte auf Taxi und Abholort zentrieren",
 )
 
 fun stringsFor(lang: Lang): FahrStrings = when (lang) {

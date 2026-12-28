@@ -4,8 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import com.example.data.Lang
+import com.example.data.PICKUP
 import com.example.data.Place
 import com.example.data.PlaceIcon
+import com.example.data.straightKm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -68,7 +70,9 @@ object MapboxParsers {
                 val props = obj["properties"]?.jsonObject ?: return@mapNotNull null
                 val id = props["mapbox_id"]?.jsonPrimitive?.content ?: obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
                 val name = props["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                val area = props["place_formatted"]?.jsonPrimitive?.content.orEmpty()
+                val area = props["place_formatted"]?.jsonPrimitive?.content
+                    ?.takeIf { it.isNotBlank() }
+                    ?: props["full_address"]?.jsonPrimitive?.content.orEmpty()
 
                 val coordsPair = obj["geometry"]?.jsonObject?.get("coordinates")?.jsonArray
                 val propCoords = props["coordinates"]?.jsonObject
@@ -174,17 +178,41 @@ class MapboxClient {
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext emptyList()
 
+        // Always bias searches to Mönchengladbach when GPS is far outside the service area (e.g. remote testing).
+        val distToMg = straightKm(proximity.lat, proximity.lng, PICKUP.lat, PICKUP.lng)
+        val anchor = if (distToMg <= 150.0) proximity else GeoPoint(PICKUP.lat, PICKUP.lng)
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
         val langCode = if (lang == Lang.DE) "de" else "en"
-        val url = buildString {
+
+        // Covers Mönchengladbach plus DUS, NRN, CGN, EIN, and MGL airports.
+        val regionalUrl = buildString {
             append("https://api.mapbox.com/search/geocode/v6/forward?q=")
             append(encoded)
-            append("&proximity=${proximity.lng},${proximity.lat}")
-            append("&country=DE,NL&language=$langCode&limit=8&access_token=")
+            append("&autocomplete=true")
+            append("&types=street,address,neighborhood,locality,place,postcode")
+            append("&bbox=5.25,50.75,7.30,51.70")
+            append("&proximity=${anchor.lng},${anchor.lat}")
+            append("&country=DE,NL&language=$langCode&limit=10&access_token=")
             append(MapboxConfig.publicToken)
         }
-        val body = httpGetText(url) ?: return@withContext emptyList()
-        MapboxParsers.parseGeocodingJson(body)
+        val regionalBody = httpGetText(regionalUrl)
+        val regionalResults = regionalBody?.let { MapboxParsers.parseGeocodingJson(it) }.orEmpty()
+        if (regionalResults.isNotEmpty()) {
+            return@withContext regionalResults.distinctBy { it.id }
+        }
+
+        // Fallback across DE/NL biased to Mönchengladbach if nothing matched the local bounding box.
+        val broadUrl = buildString {
+            append("https://api.mapbox.com/search/geocode/v6/forward?q=")
+            append(encoded)
+            append("&autocomplete=true")
+            append("&types=street,address,neighborhood,locality,place,postcode")
+            append("&proximity=${PICKUP.lng},${PICKUP.lat}")
+            append("&country=DE,NL&language=$langCode&limit=10&access_token=")
+            append(MapboxConfig.publicToken)
+        }
+        val broadBody = httpGetText(broadUrl) ?: return@withContext emptyList()
+        MapboxParsers.parseGeocodingJson(broadBody).distinctBy { it.id }
     }
 
     private fun httpGetText(url: String): String? {

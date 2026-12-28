@@ -89,6 +89,7 @@ import com.example.data.quoteFor
 import com.example.data.rideName
 import com.example.data.rideOptionsFor
 import com.example.data.roleStringsFor
+import com.example.data.straightKm
 import com.example.data.stringsFor
 import com.example.ui.components.FahrMap
 import com.example.ui.components.FahrRow
@@ -97,6 +98,7 @@ import com.example.ui.components.toImageVector
 import com.example.ui.theme.FahrRadius
 import com.example.ui.theme.FahrSpace
 import com.example.ui.theme.LocalFahrExtras
+import kotlin.math.roundToInt
 
 @SuppressLint("MissingPermission")
 private fun readLastKnownLatLng(context: Context): Pair<Double, Double>? {
@@ -183,10 +185,44 @@ fun RideScreen(
         }
     }
 
+    val mapPickup = if (ride != null && ride.pickupLat != null && ride.pickupLng != null) {
+        Place(
+            id = "ride_pickup_${ride.id}",
+            name = ride.pickupName?.ifBlank { pickup.name } ?: pickup.name,
+            area = pickup.area,
+            lat = ride.pickupLat,
+            lng = ride.pickupLng,
+            icon = com.example.data.PlaceIcon.PIN,
+        )
+    } else {
+        pickup
+    }
+
     val driverGeo = if (ride?.driverLat != null && ride.driverLng != null) {
         GeoPoint(ride.driverLat, ride.driverLng)
     } else {
         null
+    }
+    val matchingApproachRoute = if (ride != null && ride.phase == RidePhase.ARRIVING) {
+        state.approachRoute?.takeIf { it.destId == "approach_${ride.id}" }
+    } else {
+        null
+    }
+    val arrivalMetrics: Pair<Int, Double>? = if (ride?.phase == RidePhase.ARRIVING && driverGeo != null) {
+        val straightDist = straightKm(driverGeo.lat, driverGeo.lng, mapPickup.lat, mapPickup.lng)
+        val km = matchingApproachRoute?.km ?: (straightDist * 1.25)
+        val min = matchingApproachRoute?.minutes ?: (km / 0.45).roundToInt().coerceAtLeast(1)
+        min to km
+    } else {
+        null
+    }
+    val trackingBadgeText: String? = when {
+        ride?.phase == RidePhase.ARRIVING && arrivalMetrics != null -> {
+            val (etaMin, etaKm) = arrivalMetrics
+            if (etaKm <= 0.12) t.trackingArrivingNow else t.trackingLiveEta(etaMin, formatKm(etaKm))
+        }
+        ride?.phase == RidePhase.ARRIVING -> t.trackingWaitingGps
+        else -> null
     }
 
     Column(
@@ -197,13 +233,16 @@ fun RideScreen(
             .padding(bottom = FahrSpace.group),
     ) {
         FahrMap(
-            tall = dest == null && ride == null,
-            pickup = pickup,
+            tall = (dest == null && ride == null) || ride?.phase == RidePhase.ARRIVING,
+            pickup = mapPickup,
             destination = dest,
             route = state.activeRoute?.takeIf { dest != null && it.destId == dest.id },
             isRouteLoading = isRouteLoading,
             driverProgress = null,
             driverGeoPoint = driverGeo,
+            approachRoute = matchingApproachRoute,
+            ridePhase = ride?.phase,
+            trackingBadgeText = trackingBadgeText,
             mapboxClient = mapboxClient,
             t = t,
             onToggleLang = {
@@ -257,8 +296,9 @@ fun RideScreen(
                 when {
                     ride != null -> ActiveRideSection(
                         ride = ride,
-                        pickup = pickup,
+                        pickup = mapPickup,
                         destName = dest?.name ?: ride.destName,
+                        arrivalMetrics = arrivalMetrics,
                         t = t,
                         messageDriverLabel = r.messageDriver,
                         nowMillis = now,
@@ -703,6 +743,7 @@ private fun ActiveRideSection(
     ride: ActiveRide,
     pickup: Place,
     destName: String,
+    arrivalMetrics: Pair<Int, Double>?,
     t: FahrStrings,
     messageDriverLabel: String,
     nowMillis: Long,
@@ -716,11 +757,14 @@ private fun ActiveRideSection(
     val meetName = ride.pickupName ?: pickup.name
     val headline = when {
         searching -> t.findingDriver
+        ride.phase == RidePhase.ARRIVING && arrivalMetrics != null && arrivalMetrics.second <= 0.12 -> t.trackingArrivingNow
         ride.phase == RidePhase.ARRIVING -> t.pullingUp(firstName)
         else -> t.onTheWay(destName)
     }
     val detail = when {
         searching -> t.rideTo(rideName(ride.kind), destName)
+        ride.phase == RidePhase.ARRIVING && arrivalMetrics != null && arrivalMetrics.second > 0.12 ->
+            t.trackingEtaDetail(arrivalMetrics.first, formatKm(arrivalMetrics.second), meetName)
         ride.phase == RidePhase.ARRIVING -> t.meetAt(meetName)
         else -> t.arriveAround(formatClock(nowMillis + ride.min * 60_000L))
     }

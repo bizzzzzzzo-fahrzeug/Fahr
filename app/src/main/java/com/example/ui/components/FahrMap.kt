@@ -1,9 +1,16 @@
 package com.example.ui.components
 
-import android.graphics.Bitmap
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,30 +47,37 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -71,26 +85,26 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.FahrStrings
 import com.example.data.Place
+import com.example.data.RidePhase
 import com.example.data.mapbox.GeoPoint
 import com.example.data.mapbox.MapboxClient
 import com.example.data.mapbox.MapboxConfig
 import com.example.data.mapbox.MapboxMath
 import com.example.data.mapbox.MapboxRoute
+import com.example.data.straightKm
 import com.example.ui.theme.FahrSpace
 import com.example.ui.theme.LocalFahrExtras
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.ln
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
  * Interactive Mapbox tile map backed by Mapbox Static Tiles API v1 (`streets-v12` /
- * `navigation-night-v1`), with live Directions v5 route polyline, animated car position,
- * pinch/pan gestures, zoom/recenter controls, and seamless fallback to the bundled Berlin
- * artwork whenever MAPBOX_PUBLIC_TOKEN is not yet configured.
+ * `navigation-night-v1`), with live Directions v5 route polyline, smoothly animated
+ * approaching taxi marker with heading + pulsing beacon, pinch/pan gestures, zoom/recenter
+ * controls, and fallback artwork whenever MAPBOX_PUBLIC_TOKEN is not yet configured.
  */
 @Composable
 fun FahrMap(
@@ -101,6 +115,9 @@ fun FahrMap(
     isRouteLoading: Boolean,
     driverProgress: Float?,
     driverGeoPoint: GeoPoint? = null,
+    approachRoute: MapboxRoute? = null,
+    ridePhase: RidePhase? = null,
+    trackingBadgeText: String? = null,
     mapboxClient: MapboxClient,
     t: FahrStrings,
     onToggleLang: () -> Unit,
@@ -126,10 +143,74 @@ fun FahrMap(
     var centerLng by remember { mutableDoubleStateOf(pickup.lng) }
     var zoom by remember { mutableDoubleStateOf(13.8) }
     var userPanned by remember { mutableStateOf(false) }
+    var fitTrigger by remember { mutableStateOf(0) }
 
-    // Fit camera cleanly whenever pickup, destination, or route changes.
-    LaunchedEffect(pickup.lat, pickup.lng, destination?.id, route?.points?.size, viewportSize.width, viewportSize.height) {
-        if (destination != null && viewportSize.width > 0 && viewportSize.height > 0) {
+    val isTrackingArrival = ridePhase == RidePhase.ARRIVING
+    val isTrackingOnboard = ridePhase == RidePhase.ONBOARD
+    val livePulse = rememberInfiniteTransition(label = "live_badge_pulse")
+    val pulseDotAlpha by livePulse.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulse_dot_alpha",
+    )
+
+    // Fit camera cleanly for booking routes or live taxi pickup/onboard tracking.
+    LaunchedEffect(
+        pickup.lat,
+        pickup.lng,
+        destination?.id,
+        route?.points?.size,
+        approachRoute?.points?.size,
+        ridePhase,
+        driverGeoPoint?.lat,
+        driverGeoPoint?.lng,
+        viewportSize.width,
+        viewportSize.height,
+        fitTrigger,
+    ) {
+        if (viewportSize.width <= 0 || viewportSize.height <= 0) return@LaunchedEffect
+
+        if (isTrackingArrival && driverGeoPoint != null && !userPanned) {
+            val driverDistKm = straightKm(driverGeoPoint.lat, driverGeoPoint.lng, pickup.lat, pickup.lng)
+            val approachPts = when {
+                approachRoute != null && approachRoute.points.size >= 2 -> approachRoute.points
+                else -> listOf(driverGeoPoint, GeoPoint(pickup.lat, pickup.lng))
+            }
+            val tripPts = when {
+                route != null && route.points.size >= 2 -> route.points
+                destination != null -> listOf(GeoPoint(pickup.lat, pickup.lng), GeoPoint(destination.lat, destination.lng))
+                else -> emptyList()
+            }
+            val fitPoints = if (driverDistKm <= 250.0 && tripPts.isNotEmpty()) {
+                approachPts + tripPts
+            } else {
+                approachPts
+            }
+            val (fitCenter, fitZoom) = MapboxMath.fitBounds(
+                points = fitPoints,
+                viewportWidthPx = viewportSize.width.toFloat(),
+                viewportHeightPx = viewportSize.height.toFloat(),
+                paddingFactor = 0.56,
+            )
+            centerLat = fitCenter.lat
+            centerLng = fitCenter.lng
+            zoom = fitZoom.coerceIn(MapboxMath.MIN_ZOOM, 15.6)
+        } else if (isTrackingOnboard && driverGeoPoint != null && destination != null && !userPanned) {
+            val fitPoints = listOf(driverGeoPoint, GeoPoint(destination.lat, destination.lng))
+            val (fitCenter, fitZoom) = MapboxMath.fitBounds(
+                points = fitPoints,
+                viewportWidthPx = viewportSize.width.toFloat(),
+                viewportHeightPx = viewportSize.height.toFloat(),
+                paddingFactor = 0.56,
+            )
+            centerLat = fitCenter.lat
+            centerLng = fitCenter.lng
+            zoom = fitZoom.coerceIn(MapboxMath.MIN_ZOOM, 15.6)
+        } else if (destination != null && !userPanned) {
             val fitPoints = when {
                 route != null && route.points.size >= 2 -> route.points
                 else -> listOf(GeoPoint(pickup.lat, pickup.lng), GeoPoint(destination.lat, destination.lng))
@@ -143,12 +224,16 @@ fun FahrMap(
             centerLat = fitCenter.lat
             centerLng = fitCenter.lng
             zoom = fitZoom
-            userPanned = false
         } else if (!userPanned) {
             centerLat = pickup.lat
             centerLng = pickup.lng
             zoom = 13.8
         }
+    }
+
+    // Reset manual pan when the ride phase or destination changes.
+    LaunchedEffect(ridePhase, destination?.id) {
+        userPanned = false
     }
 
     Box(
@@ -186,6 +271,8 @@ fun FahrMap(
                 pickup = pickup,
                 destination = destination,
                 route = route,
+                approachRoute = approachRoute,
+                ridePhase = ridePhase,
                 driverProgress = driverProgress,
                 driverGeoPoint = driverGeoPoint,
                 viewportSize = viewportSize,
@@ -308,52 +395,85 @@ fun FahrMap(
             }
         }
 
-        // Route loading indicator chip
-        if (useLiveMap && isRouteLoading && destination != null) {
-            Surface(
-                shape = CircleShape,
-                color = extras.cardContainer.copy(alpha = 0.94f),
-                border = extras.depthBorder,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = FahrSpace.margin, bottom = FahrSpace.group),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = FahrSpace.item, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(FahrSpace.stack),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = t.mapRouteLoading,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
-            }
-        }
-
-        // Subtle attribution / preview indicator
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = extras.cardContainer.copy(alpha = 0.85f),
+        // Bottom-left stacked pills: Live taxi ETA badge, route loading chip, and attribution
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = FahrSpace.margin, bottom = if (tall) 28.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalAlignment = Alignment.Start,
         ) {
-            Text(
-                text = if (useLiveMap) "© Mapbox © OpenStreetMap" else t.mapPreviewBadge,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
-                color = extras.mutedForeground,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            )
+            if (!trackingBadgeText.isNullOrBlank() && (isTrackingArrival || isTrackingOnboard)) {
+                Surface(
+                    shape = CircleShape,
+                    color = extras.signFill,
+                    border = androidx.compose.foundation.BorderStroke(1.5.dp, extras.signInk),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.testTag("map_live_tracking_badge"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (driverGeoPoint != null) {
+                                        extras.approachRoute.copy(alpha = pulseDotAlpha)
+                                    } else {
+                                        extras.signInk.copy(alpha = pulseDotAlpha)
+                                    },
+                                ),
+                        )
+                        Text(
+                            text = trackingBadgeText,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = extras.signInk,
+                        )
+                    }
+                }
+            } else if (useLiveMap && isRouteLoading && destination != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = extras.cardContainer.copy(alpha = 0.94f),
+                    border = extras.depthBorder,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = FahrSpace.item, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(FahrSpace.stack),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = t.mapRouteLoading,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = extras.cardContainer.copy(alpha = 0.85f),
+            ) {
+                Text(
+                    text = if (useLiveMap) "© Mapbox © OpenStreetMap" else t.mapPreviewBadge,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                    color = extras.mutedForeground,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
         }
 
-        // Map controls (Zoom in/out + My Location) on the right edge
+        // Map controls (Zoom in/out + Recenter / My Location) on the right edge
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -362,6 +482,8 @@ fun FahrMap(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (useLiveMap) {
+                val canZoomIn = zoom < MapboxMath.MAX_ZOOM - 0.01
+                val canZoomOut = zoom > MapboxMath.MIN_ZOOM + 0.01
                 Surface(
                     shape = CircleShape,
                     color = extras.cardContainer.copy(alpha = 0.92f),
@@ -373,6 +495,7 @@ fun FahrMap(
                             zoom = (zoom + 1.0).coerceAtMost(MapboxMath.MAX_ZOOM)
                             userPanned = true
                         },
+                        enabled = canZoomIn,
                         modifier = Modifier
                             .testTag("map_zoom_in_button")
                             .semantics { contentDescription = t.mapZoomInA11y },
@@ -380,7 +503,7 @@ fun FahrMap(
                         Icon(
                             imageVector = Icons.Outlined.Add,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onBackground,
+                            tint = MaterialTheme.colorScheme.onBackground.copy(alpha = if (canZoomIn) 1f else 0.38f),
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -396,6 +519,7 @@ fun FahrMap(
                             zoom = (zoom - 1.0).coerceAtLeast(MapboxMath.MIN_ZOOM)
                             userPanned = true
                         },
+                        enabled = canZoomOut,
                         modifier = Modifier
                             .testTag("map_zoom_out_button")
                             .semantics { contentDescription = t.mapZoomOutA11y },
@@ -403,7 +527,7 @@ fun FahrMap(
                         Icon(
                             imageVector = Icons.Outlined.Remove,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onBackground,
+                            tint = MaterialTheme.colorScheme.onBackground.copy(alpha = if (canZoomOut) 1f else 0.38f),
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -418,14 +542,23 @@ fun FahrMap(
                 IconButton(
                     onClick = {
                         userPanned = false
-                        centerLat = pickup.lat
-                        centerLng = pickup.lng
-                        zoom = 13.8
-                        onRequestLocation()
+                        fitTrigger++
+                        if (!isTrackingArrival && !isTrackingOnboard) {
+                            centerLat = pickup.lat
+                            centerLng = pickup.lng
+                            zoom = 13.8
+                            onRequestLocation()
+                        }
                     },
                     modifier = Modifier
                         .testTag("map_my_location_button")
-                        .semantics { contentDescription = t.mapLocationA11y },
+                        .semantics {
+                            contentDescription = if (isTrackingArrival && driverGeoPoint != null) {
+                                t.trackingRecenterCarA11y
+                            } else {
+                                t.mapLocationA11y
+                            }
+                        },
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.MyLocation,
@@ -448,6 +581,8 @@ private fun LiveMapboxCanvas(
     pickup: Place,
     destination: Place?,
     route: MapboxRoute?,
+    approachRoute: MapboxRoute?,
+    ridePhase: RidePhase?,
     driverProgress: Float?,
     driverGeoPoint: GeoPoint?,
     viewportSize: IntSize,
@@ -496,16 +631,61 @@ private fun LiveMapboxCanvas(
         }
     }
 
-    // Periodically tick progress when a ride is active to move the car smoothly
-    var animTick by remember { mutableStateOf(0f) }
-    LaunchedEffect(driverProgress != null) {
-        if (driverProgress != null) {
-            while (true) {
-                animTick = (animTick + 0.01f) % 1f
-                delay(120L)
+    // Smooth Double-precision gliding interpolation whenever Firestore streams a new taxi coordinate
+    var animStartPoint by remember { mutableStateOf(driverGeoPoint) }
+    var animTargetPoint by remember { mutableStateOf(driverGeoPoint) }
+    val glideProgress = remember { Animatable(1f) }
+    var headingDeg by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(driverGeoPoint?.lat, driverGeoPoint?.lng) {
+        val next = driverGeoPoint
+        if (next == null) {
+            animStartPoint = null
+            animTargetPoint = null
+            return@LaunchedEffect
+        }
+        val prev = animTargetPoint
+        if (prev == null) {
+            animStartPoint = next
+            animTargetPoint = next
+            glideProgress.snapTo(1f)
+            // Initial heading faces the pickup point
+            headingDeg = MapboxMath.bearingDegrees(next, GeoPoint(pickup.lat, pickup.lng))
+        } else {
+            val movedKm = straightKm(prev.lat, prev.lng, next.lat, next.lng)
+            if (movedKm >= 0.004) {
+                // Capture current visual position mid-glide so rapid updates never jump
+                val tNow = glideProgress.value.toDouble()
+                val curStart = animStartPoint ?: prev
+                val visualCurrent = GeoPoint(
+                    lat = curStart.lat + (prev.lat - curStart.lat) * tNow,
+                    lng = curStart.lng + (prev.lng - curStart.lng) * tNow,
+                )
+                headingDeg = MapboxMath.bearingDegrees(visualCurrent, next)
+                animStartPoint = visualCurrent
+                animTargetPoint = next
+                glideProgress.snapTo(0f)
+                glideProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                )
             }
         }
     }
+
+    // Subtle pulsing radar ring around the live approaching taxi
+    val infiniteTransition = rememberInfiniteTransition(label = "taxi_beacon")
+    val beaconPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "taxi_beacon_phase",
+    )
+
+    val latestOnPanZoom by rememberUpdatedState(onPanZoom)
 
     fun toScreen(lat: Double, lng: Double): Offset {
         val (wx, wy) = MapboxMath.latLngToWorld(lat, lng)
@@ -518,9 +698,9 @@ private fun LiveMapboxCanvas(
     Canvas(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(zoom) {
+            .pointerInput(Unit) {
                 detectTransformGestures { _, pan, zoomChange, _ ->
-                    onPanZoom(pan, zoomChange)
+                    latestOnPanZoom(pan, zoomChange)
                 }
             },
     ) {
@@ -540,8 +720,25 @@ private fun LiveMapboxCanvas(
             }
         }
 
-        // Route polyline from Mapbox Directions v5 (or dashed fallback line before route arrives)
-        val routePoints = when {
+        // Compute current visual taxi coordinate
+        val visualCarGeo: GeoPoint? = when {
+            animTargetPoint != null && animStartPoint != null -> {
+                val p = glideProgress.value.toDouble()
+                val a = animStartPoint!!
+                val b = animTargetPoint!!
+                GeoPoint(
+                    lat = a.lat + (b.lat - a.lat) * p,
+                    lng = a.lng + (b.lng - a.lng) * p,
+                )
+            }
+            driverProgress != null && route != null && route.points.size >= 2 -> {
+                MapboxMath.interpolateAlongRoute(route.points, driverProgress.coerceIn(0f, 1f))
+            }
+            else -> null
+        }
+
+        // Main pickup → destination trip route
+        val tripRoutePoints = when {
             route != null && route.points.size >= 2 -> route.points
             destination != null -> listOf(
                 GeoPoint(pickup.lat, pickup.lng),
@@ -550,18 +747,18 @@ private fun LiveMapboxCanvas(
             else -> emptyList()
         }
 
-        if (routePoints.size >= 2) {
-            val path = Path().apply {
-                val first = toScreen(routePoints.first().lat, routePoints.first().lng)
+        val isApproaching = ridePhase == RidePhase.ARRIVING && visualCarGeo != null
+        if (tripRoutePoints.size >= 2) {
+            val tripPath = Path().apply {
+                val first = toScreen(tripRoutePoints.first().lat, tripRoutePoints.first().lng)
                 moveTo(first.x, first.y)
-                for (i in 1 until routePoints.size) {
-                    val pt = toScreen(routePoints[i].lat, routePoints[i].lng)
+                for (i in 1 until tripRoutePoints.size) {
+                    val pt = toScreen(tripRoutePoints[i].lat, tripRoutePoints[i].lng)
                     lineTo(pt.x, pt.y)
                 }
             }
-            // Dark casing under roof-sign yellow route for crisp readability on light and dark maps
             drawPath(
-                path = path,
+                path = tripPath,
                 color = extras.signInk,
                 style = Stroke(
                     width = 14f,
@@ -570,12 +767,55 @@ private fun LiveMapboxCanvas(
                 ),
             )
             drawPath(
-                path = path,
+                path = tripPath,
                 color = extras.signFill,
                 style = Stroke(
                     width = 8f,
                     cap = StrokeCap.Round,
                     join = StrokeJoin.Round,
+                ),
+            )
+        }
+
+        // Live taxi → pickup approach route in green (contrasts against yellow booking route)
+        if (isApproaching && visualCarGeo != null) {
+            val hasRoadApproach = approachRoute != null && approachRoute.points.size >= 2
+            val approachPoints = if (hasRoadApproach) {
+                approachRoute!!.points
+            } else {
+                listOf(visualCarGeo, GeoPoint(pickup.lat, pickup.lng))
+            }
+            val approachPath = Path().apply {
+                val first = toScreen(approachPoints.first().lat, approachPoints.first().lng)
+                moveTo(first.x, first.y)
+                for (i in 1 until approachPoints.size) {
+                    val pt = toScreen(approachPoints[i].lat, approachPoints[i].lng)
+                    lineTo(pt.x, pt.y)
+                }
+            }
+            val dashEffect = if (hasRoadApproach) {
+                null
+            } else {
+                PathEffect.dashPathEffect(floatArrayOf(18f, 14f), 0f)
+            }
+            drawPath(
+                path = approachPath,
+                color = extras.approachRouteCasing,
+                style = Stroke(
+                    width = 14f,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                    pathEffect = dashEffect,
+                ),
+            )
+            drawPath(
+                path = approachPath,
+                color = extras.approachRoute,
+                style = Stroke(
+                    width = 8f,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                    pathEffect = dashEffect,
                 ),
             )
         }
@@ -594,28 +834,77 @@ private fun LiveMapboxCanvas(
             drawRect(
                 color = extras.signInk,
                 topLeft = Offset(destPos.x - outer / 2f, destPos.y - outer / 2f),
-                size = androidx.compose.ui.geometry.Size(outer, outer),
+                size = Size(outer, outer),
             )
             drawRect(
                 color = extras.signFill,
                 topLeft = Offset(destPos.x - inner / 2f, destPos.y - inner / 2f),
-                size = androidx.compose.ui.geometry.Size(inner, inner),
+                size = Size(inner, inner),
             )
         }
 
-        // Active ride live cab marker (prefers Firestore driver GPS coordinates)
-        val liveCarGeo = driverGeoPoint ?: if (driverProgress != null && routePoints.size >= 2) {
-            val effectiveProgress = (driverProgress + animTick * 0.0f).coerceIn(0f, 1f)
-            MapboxMath.interpolateAlongRoute(routePoints, effectiveProgress)
-        } else {
-            null
-        }
-        if (liveCarGeo != null) {
-            val carPos = toScreen(liveCarGeo.lat, liveCarGeo.lng)
-            drawCircle(color = extras.signInk.copy(alpha = 0.25f), radius = 18.dp.toPx(), center = carPos)
-            drawCircle(color = extras.signFill, radius = 11.dp.toPx(), center = carPos)
-            drawCircle(color = extras.signInk, radius = 11.dp.toPx(), center = carPos, style = Stroke(width = 3.dp.toPx()))
-            drawCircle(color = extras.signInk, radius = 3.5.dp.toPx(), center = carPos)
+        // Live approaching / onboard taxi marker with pulsing radar ring + directional cab silhouette
+        if (visualCarGeo != null) {
+            val carPos = toScreen(visualCarGeo.lat, visualCarGeo.lng)
+
+            // Pulsing beacon wave (green when approaching pickup, yellow when onboard)
+            val beaconColor = if (isApproaching) extras.approachRoute else extras.signFill
+            val minR = 14.dp.toPx()
+            val maxR = 34.dp.toPx()
+            val waveR = minR + (maxR - minR) * beaconPhase
+            drawCircle(
+                color = beaconColor.copy(alpha = (1f - beaconPhase) * 0.45f),
+                radius = waveR,
+                center = carPos,
+            )
+
+            // Ambient anchor halo
+            drawCircle(
+                color = extras.signInk.copy(alpha = 0.28f),
+                radius = 18.dp.toPx(),
+                center = carPos,
+            )
+
+            // Top-down rotated taxi cab badge
+            val cabW = 16.dp.toPx()
+            val cabH = 28.dp.toPx()
+            rotate(degrees = headingDeg, pivot = carPos) {
+                // Dark border shadow
+                drawRoundRect(
+                    color = extras.signInk,
+                    topLeft = Offset(carPos.x - cabW / 2f - 2.dp.toPx(), carPos.y - cabH / 2f - 2.dp.toPx()),
+                    size = Size(cabW + 4.dp.toPx(), cabH + 4.dp.toPx()),
+                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                )
+                // Taxi yellow body
+                drawRoundRect(
+                    color = extras.signFill,
+                    topLeft = Offset(carPos.x - cabW / 2f, carPos.y - cabH / 2f),
+                    size = Size(cabW, cabH),
+                    cornerRadius = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx()),
+                )
+                // Front windshield facing up (bearing 0°)
+                drawRoundRect(
+                    color = extras.signInk,
+                    topLeft = Offset(carPos.x - cabW / 2f + 2.dp.toPx(), carPos.y - cabH / 2f + 5.dp.toPx()),
+                    size = Size(cabW - 4.dp.toPx(), 6.dp.toPx()),
+                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx()),
+                )
+                // Rear window
+                drawRoundRect(
+                    color = extras.signInk.copy(alpha = 0.78f),
+                    topLeft = Offset(carPos.x - cabW / 2f + 2.5.dp.toPx(), carPos.y + cabH / 2f - 7.dp.toPx()),
+                    size = Size(cabW - 5.dp.toPx(), 3.5.dp.toPx()),
+                    cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                )
+                // Center roof sign bar
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(carPos.x - 4.dp.toPx(), carPos.y - 1.5.dp.toPx()),
+                    size = Size(8.dp.toPx(), 3.5.dp.toPx()),
+                    cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                )
+            }
         }
     }
 }

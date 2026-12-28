@@ -80,6 +80,7 @@ import com.example.ui.FahrEvent
 import com.example.ui.FahrViewModel
 import com.example.ui.auth.signOutWithCleanup
 import com.example.ui.components.AccountModulesSheet
+import com.example.ui.components.DriverLocationBroadcaster
 import com.example.ui.components.RideChatSheet
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.DestinationScreen
@@ -519,6 +520,7 @@ private fun RiderShell(
                     lang = state.lang,
                     pickup = state.currentPickup(),
                     flags = state.flags,
+                    savedPlaces = state.savedPlaces,
                     remoteResults = remoteSearchResults,
                     isSearching = isSearching,
                     onQueryChange = viewModel::searchDestinations,
@@ -554,6 +556,12 @@ private fun DriverShell(
 ) {
     val r = roleStringsFor(state.lang)
     val navController = rememberNavController()
+    val shouldBroadcastLocation = state.online || state.activeDriverRide != null
+
+    DriverLocationBroadcaster(
+        active = shouldBroadcastLocation,
+        onLocationUpdate = viewModel::publishDriverLocation,
+    )
 
     val tabs = remember(r) {
         listOf(
