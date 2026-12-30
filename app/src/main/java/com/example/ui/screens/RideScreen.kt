@@ -70,11 +70,13 @@ import com.example.data.AppState
 import com.example.data.FahrStrings
 import com.example.data.FeatureFlags
 import com.example.data.HUBS
+import com.example.data.Lang
 import com.example.data.PICKUP_WAIT_MIN
 import com.example.data.Place
 import com.example.data.RideKind
 import com.example.data.RidePhase
 import com.example.data.TariffMode
+import com.example.data.cityTariffFor
 import com.example.data.currentPickup
 import com.example.data.dayLabel
 import com.example.data.formatClock
@@ -316,6 +318,7 @@ fun RideScreen(
                         savedPlaces = state.savedPlaces,
                         activeRoute = state.activeRoute,
                         flags = state.flags,
+                        lang = state.lang,
                         selectedKind = state.kind,
                         t = t,
                         nowMillis = now,
@@ -544,6 +547,7 @@ private fun DestinationSelectedSection(
     savedPlaces: List<StoredPlace>,
     activeRoute: MapboxRoute?,
     flags: FeatureFlags,
+    lang: Lang,
     selectedKind: RideKind,
     t: FahrStrings,
     nowMillis: Long,
@@ -553,6 +557,7 @@ private fun DestinationSelectedSection(
     onRequest: () -> Unit,
 ) {
     val extras = LocalFahrExtras.current
+    val cityTariff = cityTariffFor(flags.cityId)
     val options = rideOptionsFor(flags)
     val effectiveKind = if (options.any { it.kind == selectedKind }) selectedKind else options.first().kind
     val selectedOption = options.find { it.kind == effectiveKind } ?: options.first()
@@ -624,9 +629,13 @@ private fun DestinationSelectedSection(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val badgeText = when (selectedQuote.tariffMode) {
-            TariffMode.AIRPORT_FLAT -> t.airportFlatPrice
+            TariffMode.AIRPORT_FLAT -> "${t.airportFlatPrice} · ${cityTariff.shortCode}"
             TariffMode.FIXED -> t.fixedPrice
-            TariffMode.METERED -> if (selectedQuote.nightTariff) t.nightTariffBadge else t.estimatedPrice
+            TariffMode.METERED -> if (selectedQuote.nightTariff) {
+                "${t.nightTariffBadge} · ${cityTariff.shortCode}"
+            } else {
+                "${t.estimatedPrice} · ${cityTariff.shortCode}"
+            }
         }
         Surface(
             shape = RoundedCornerShape(8.dp),
@@ -667,6 +676,11 @@ private fun DestinationSelectedSection(
             val subFg = if (isSelected) extras.signInk else extras.mutedForeground
             val prefix = if (q.tariffMode == TariffMode.METERED) "ca. " else ""
             val priceText = "$prefix${formatEuro(q.cents)}"
+            val optionDetail = if (option.kind == RideKind.TAXI) {
+                cityTariff.taxiSubtitle(lang)
+            } else {
+                t.rideDetail.getValue(option.kind)
+            }
 
             Row(
                 modifier = Modifier
@@ -679,7 +693,7 @@ private fun DestinationSelectedSection(
                     .semantics(mergeDescendants = true) {
                         role = Role.RadioButton
                         selected = isSelected
-                        contentDescription = "${option.name}, ${t.rideDetail[option.kind]}, ${formatEuro(q.cents)}"
+                        contentDescription = "${option.name}, $optionDetail, ${formatEuro(q.cents)}"
                     }
                     .padding(horizontal = FahrSpace.stack, vertical = FahrSpace.stack),
                 verticalAlignment = Alignment.CenterVertically,
@@ -702,7 +716,7 @@ private fun DestinationSelectedSection(
                             val arrivalMillis = nowMillis + (PICKUP_WAIT_MIN + q.min) * 60_000L
                             t.arrive(formatClock(arrivalMillis))
                         } else {
-                            t.rideDetail.getValue(option.kind)
+                            optionDetail
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = subFg,

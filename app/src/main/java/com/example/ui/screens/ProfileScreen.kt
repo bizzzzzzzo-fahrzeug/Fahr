@@ -61,6 +61,7 @@ import com.example.data.cloud.AppRole
 import com.example.data.rideOptionsFor
 import com.example.data.roleStringsFor
 import com.example.data.stringsFor
+import com.example.ui.components.ActiveCityTariffCard
 import com.example.ui.components.FahrRow
 import com.example.ui.theme.FahrRadius
 import com.example.ui.theme.FahrSpace
@@ -409,6 +410,7 @@ fun ProfileScreen(
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
+                        ActiveCityTariffCard(flags = state.flags, lang = state.lang)
                         val rows = listOf(
                             t.moduleTaxi to state.flags.taxiEnabled,
                             t.moduleAirportFlat to state.flags.airportFlatRatesEnabled,

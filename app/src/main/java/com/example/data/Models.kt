@@ -148,7 +148,7 @@ fun quoteFor(
     savedPlaces: List<StoredPlace> = emptyList(),
     routeOverride: MapboxRoute? = null,
     flags: FeatureFlags = FeatureFlags.LAUNCH_DEFAULT,
-    nightTariff: Boolean = isNightTariffNow(),
+    nightTariff: Boolean = isNightTariffNow(cityId = flags.cityId),
 ): RideQuote {
     val dest = placeById(destId, savedPlaces) ?: PLACES.first()
     val matchingRoute = routeOverride?.takeIf {

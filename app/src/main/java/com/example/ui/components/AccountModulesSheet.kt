@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.FahrStrings
 import com.example.data.FeatureFlags
+import com.example.data.Lang
 import com.example.ui.theme.FahrRadius
 import com.example.ui.theme.FahrSpace
 import com.example.ui.theme.LocalFahrExtras
@@ -43,6 +44,7 @@ fun AccountModulesSheet(
     userName: String,
     userEmail: String,
     flags: FeatureFlags,
+    lang: Lang,
     t: FahrStrings,
     onToggleLang: () -> Unit,
     onSignOut: () -> Unit,
@@ -111,6 +113,8 @@ fun AccountModulesSheet(
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground,
             )
+
+            ActiveCityTariffCard(flags = flags, lang = lang)
 
             ModuleStatusRow(label = t.moduleTaxi, enabled = flags.taxiEnabled, t = t)
             ModuleStatusRow(label = t.moduleMietwagen, enabled = flags.mietwagenEnabled, t = t)

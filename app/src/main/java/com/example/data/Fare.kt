@@ -56,34 +56,35 @@ const val DRIVER_SHARE = 0.85
 data class Tariff(val base: Int, val perKm: Int, val perMin: Int, val min: Int)
 
 /**
- * Official Mönchengladbach Taxiordnung (day/night per-km rate) alongside
- * Uber-parity Mietwagen tiers behind feature flags.
+ * Backwards-compatible aliases pointing to the default verified Mönchengladbach Taxiordnung
+ * (effective 1 Jul 2024) alongside optional Mietwagen tiers behind feature flags.
  */
-const val MG_TAXI_BASE_CENTS = 380
-const val MG_TAXI_DAY_PER_KM_CENTS = 240
-const val MG_TAXI_NIGHT_PER_KM_CENTS = 260
+val MG_TAXI_BASE_CENTS: Int = MOENCHENGLADBACH_TARIFF.baseDayCents
+val MG_TAXI_DAY_PER_KM_CENTS: Int = MOENCHENGLADBACH_TARIFF.perKmDayCents
+val MG_TAXI_NIGHT_PER_KM_CENTS: Int = MOENCHENGLADBACH_TARIFF.perKmNightCents
 
 val TARIFFS: Map<RideKind, Tariff> = mapOf(
-    RideKind.TAXI to Tariff(base = MG_TAXI_BASE_CENTS, perKm = MG_TAXI_DAY_PER_KM_CENTS, perMin = 0, min = MG_TAXI_BASE_CENTS),
+    RideKind.TAXI to Tariff(
+        base = MOENCHENGLADBACH_TARIFF.baseDayCents,
+        perKm = MOENCHENGLADBACH_TARIFF.perKmDayCents,
+        perMin = 0,
+        min = MOENCHENGLADBACH_TARIFF.baseDayCents,
+    ),
     RideKind.FAHR to Tariff(base = 350, perKm = 190, perMin = 30, min = 650),
     RideKind.GREEN to Tariff(base = 350, perKm = 190, perMin = 30, min = 650),
     RideKind.XL to Tariff(base = 550, perKm = 270, perMin = 40, min = 950),
 )
 
 /** Pre-arranged airport flat rates from Mönchengladbach (gross cents, including VAT). */
-val AIRPORT_FLAT_RATES_MG: Map<String, Int> = mapOf(
-    "dus" to 8900,
-    "nrn" to 14900,
-    "cgn" to 15900,
-    "ein" to 21900,
-)
+val AIRPORT_FLAT_RATES_MG: Map<String, Int> = MOENCHENGLADBACH_TARIFF.airportFlatRates
 
-/** Night tariff window under Mönchengladbach Taxiordnung: 22:00–05:59. */
-fun isNightTariffHour(hourOfDay: Int): Boolean = hourOfDay >= 22 || hourOfDay < 6
+/** Night tariff window under standard NRW Taxiordnungen: 22:00–05:59. */
+fun isNightTariffHour(hourOfDay: Int, cityId: String? = null): Boolean =
+    cityTariffFor(cityId).isNightHour(hourOfDay)
 
-fun isNightTariffNow(nowMillis: Long = System.currentTimeMillis()): Boolean {
+fun isNightTariffNow(nowMillis: Long = System.currentTimeMillis(), cityId: String? = null): Boolean {
     val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-    return isNightTariffHour(cal.get(Calendar.HOUR_OF_DAY))
+    return isNightTariffHour(cal.get(Calendar.HOUR_OF_DAY), cityId)
 }
 
 /** German MwSt. rule: 7 % for trips <= 50 km, 19 % for trips > 50 km. */
@@ -116,9 +117,10 @@ fun computeFare(
     flags: FeatureFlags = FeatureFlags.LAUNCH_DEFAULT,
     nightTariff: Boolean = false,
 ): FareResult {
+    val cityTariff = cityTariffFor(flags.cityId)
     val vatRate = vatRateFor(km)
     val airportFlat = if (flags.airportFlatRatesEnabled && destId != null) {
-        AIRPORT_FLAT_RATES_MG[destId]
+        cityTariff.airportFlatRates[destId]
     } else {
         null
     }
@@ -133,15 +135,16 @@ fun computeFare(
             cents = adjusted,
             tariffMode = TariffMode.AIRPORT_FLAT,
             vatRate = vatRate,
-            nightTariff = nightTariff && kind == RideKind.TAXI,
+            nightTariff = nightTariff && kind == RideKind.TAXI && cityTariff.hasSeparateNightRate(),
         )
     }
 
     val rawCents = if (kind == RideKind.TAXI) {
-        val perKm = if (nightTariff) MG_TAXI_NIGHT_PER_KM_CENTS else MG_TAXI_DAY_PER_KM_CENTS
-        val raw = MG_TAXI_BASE_CENTS + perKm * km
+        val base = cityTariff.baseCents(nightTariff)
+        val perKm = cityTariff.perKmCents(nightTariff)
+        val raw = base + perKm * km
         val rounded = (raw / 10.0).roundToInt() * 10
-        max(MG_TAXI_BASE_CENTS, rounded)
+        max(base, rounded)
     } else {
         val t = TARIFFS.getValue(kind)
         val raw = t.base + t.perKm * km + t.perMin * min
@@ -158,7 +161,7 @@ fun computeFare(
         cents = rawCents,
         tariffMode = if (kind == RideKind.TAXI) TariffMode.METERED else TariffMode.FIXED,
         vatRate = vatRate,
-        nightTariff = nightTariff && kind == RideKind.TAXI,
+        nightTariff = nightTariff && kind == RideKind.TAXI && cityTariff.hasSeparateNightRate(),
     )
 }
 

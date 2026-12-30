@@ -296,6 +296,7 @@ private fun FahrApp(
             userName = state.profile?.fullName?.ifBlank { state.userDisplayName } ?: state.userDisplayName,
             userEmail = state.userEmail,
             flags = state.flags,
+            lang = state.lang,
             t = t,
             onToggleLang = viewModel::toggleLang,
             onSignOut = doSignOut,
